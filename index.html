@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1970s Music Quiz</title>
+<style>
+:root{color-scheme:dark;--bg:#10131d;--panel:#1c2232;--gold:#ffd166;--muted:#b9c1d3;--green:#5bd69a}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#303b58,#10131d 55%);color:#fff;font:16px system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh;padding:18px}
+main{max-width:680px;margin:auto}.hero{text-align:center;padding:12px 4px 20px}.vinyl{font-size:54px}.hero h1{font-size:clamp(28px,7vw,44px);margin:4px 0;color:var(--gold)}.hero p{color:var(--muted);margin:6px 0}
+.card{background:rgba(28,34,50,.96);border:1px solid #3a4560;border-radius:18px;padding:18px;margin:14px 0;box-shadow:0 12px 32px #0005}
+button,input{font:inherit;border-radius:12px}button{border:0;padding:13px 16px;background:var(--gold);color:#171923;font-weight:750;cursor:pointer;width:100%;margin:6px 0}button.secondary{background:#39445e;color:#fff}button.answer{background:#303a52;color:#fff;text-align:left;border:1px solid #4a5878}button.answer:disabled{opacity:1}button.correct{background:#155b42;border-color:var(--green)}button.wrong{background:#702e3a;border-color:#ff8d9c}
+input{width:100%;padding:12px;background:#101624;border:1px solid #52617e;color:#fff;margin:7px 0}
+.small{font-size:13px;color:var(--muted);line-height:1.45}.status{padding:10px 12px;border-radius:10px;background:#121a2a;color:var(--muted);margin:10px 0;white-space:pre-wrap}.score{display:flex;justify-content:space-between;color:var(--gold);font-weight:700}.question{font-size:23px;font-weight:750;margin:12px 0}.hidden{display:none!important}.pill{display:inline-block;background:#39445e;padding:5px 10px;border-radius:99px;font-size:12px;color:#e5eaff}.row{display:flex;gap:8px}.row button{flex:1}.foot{text-align:center;color:#8e99b1;font-size:12px;padding:15px}
+</style>
+</head>
+<body>
+<main>
+ <header class="hero"><div class="vinyl">💿</div><h1>THE 1970s MUSIC QUIZ</h1><p>Twenty classics. Five seconds of music. Can you name them?</p></header>
+
+ <section class="card" id="setup">
+  <h2>Connect Spotify</h2>
+  <p class="small">Enter the Spotify app Client ID from your Developer Dashboard. This quiz uses Spotify's secure sign-in (PKCE); it does not need or ask for your Client Secret.</p>
+  <label for="clientId">Spotify Client ID</label>
+  <input id="clientId" autocomplete="off" placeholder="Paste your Client ID here">
+  <button id="connect">Connect to Spotify</button>
+  <div class="status" id="setupStatus">First, add this exact Redirect URI in your Spotify app settings:\nhttps://grahamb62-debug.github.io/1970s-music-quiz/</div>
+  <p class="small">Spotify Premium is required for playback. The quiz plays a short five-second excerpt from the track, then pauses it. Use the phone's media volume.</p>
+ </section>
+
+ <section class="card hidden" id="game">
+  <div class="score"><span id="progress">Question 1 of 20</span><span id="score">Score: 0</span></div>
+  <div style="height:7px;background:#101624;border-radius:8px;margin:12px 0"><div id="bar" style="height:7px;width:0%;background:var(--gold);border-radius:8px"></div></div>
+  <span class="pill" id="kind">NAME THE SONG</span>
+  <div class="question" id="prompt">Listen carefully…</div>
+  <button class="secondary" id="play">▶ Play 5-second clip</button>
+  <div id="answers"></div>
+  <div class="status" id="gameStatus">Connect Spotify to begin.</div>
+  <div class="row"><button class="secondary" id="next" disabled>Next question →</button><button class="secondary" id="quit">End quiz</button></div>
+ </section>
+
+ <section class="card hidden" id="finish">
+  <h2>Quiz complete!</h2><div class="question" id="finalScore"></div>
+  <p id="finalMessage"></p>
+  <button id="again">Play again (shuffle)</button>
+ </section>
+ <div class="foot">A personal quiz for private, interactive listening. Spotify playback requires Premium and an internet connection.</div>
+</main>
+<script src="https://sdk.scdn.co/spotify-player.js"></script>
+<script>
+const songs=[
+["Bohemian Rhapsody","Queen"],["Dancing Queen","ABBA"],["Hotel California","Eagles"],["Stayin' Alive","Bee Gees"],["Imagine","John Lennon"],["Go Your Own Way","Fleetwood Mac"],["Dreams","Fleetwood Mac"],["Superstition","Stevie Wonder"],["Maggie May","Rod Stewart"],["American Pie","Don McLean"],["Rocket Man","Elton John"],["Le Freak","Chic"],["September","Earth, Wind & Fire"],["Bridge Over Troubled Water","Simon & Garfunkel"],["Born to Run","Bruce Springsteen"],["Heart of Glass","Blondie"],["Three Little Birds","Bob Marley & The Wailers"],["You Make Me Feel Like Dancing","Leo Sayer"],["The Chain","Fleetwood Mac"],["What's Going On","Marvin Gaye"]
+];
+const $=id=>document.getElementById(id);
+let token=null,player=null,deviceId=null,deck=[],index=0,score=0,answered=false,currentTrack=null,clipTimer=null;
+const redirect=location.origin+location.pathname;
+function b64(bytes){return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
+async function sha256(s){return b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))}
+function randomString(n=64){const a=new Uint8Array(n);crypto.getRandomValues(a);return Array.from(a,x=>('0'+x.toString(16)).slice(-2)).join('')}
+async function login(){
+ const id=$('clientId').value.trim();if(!id){$('setupStatus').textContent='Please enter your Spotify Client ID.';return}
+ localStorage.setItem('quiz_client_id',id);
+ const verifier=randomString(64),state=randomString(16);sessionStorage.setItem('pkce_verifier',verifier);sessionStorage.setItem('oauth_state',state);
+ const challenge=await sha256(verifier);
+ const params=new URLSearchParams({client_id:id,response_type:'code',redirect_uri:redirect,code_challenge_method:'S256',code_challenge:challenge,state,scope:'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state'});
+ location.href='https://accounts.spotify.com/authorize?'+params.toString();
+}
+async function callback(){
+ const p=new URLSearchParams(location.search),code=p.get('code'),state=p.get('state');
+ if(p.get('error')){$('setupStatus').textContent='Spotify sign-in was cancelled or declined.';history.replaceState({},'',redirect);return}
+ if(!code)return;
+ if(state!==sessionStorage.getItem('oauth_state'))throw Error('Sign-in security check failed. Please connect again.');
+ const body=new URLSearchParams({client_id:localStorage.getItem('quiz_client_id')||$('clientId').value.trim(),grant_type:'authorization_code',code,redirect_uri:redirect,code_verifier:sessionStorage.getItem('pkce_verifier')});
+ const r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+ const data=await r.json();if(!r.ok)throw Error(data.error_description||'Could not complete Spotify sign-in.');
+ token=data.access_token;history.replaceState({},'',redirect);sessionStorage.removeItem('pkce_verifier');sessionStorage.removeItem('oauth_state');
+ $('setupStatus').textContent='Spotify connected. Starting your quiz player…';initPlayer();
+}
+window.onSpotifyWebPlaybackSDKReady=()=>{};
+async function initPlayer(){
+ if(!window.Spotify){$('setupStatus').textContent='Spotify player is still loading. Refresh this page and reconnect.';return}
+ player=new Spotify.Player({name:'1970s Music Quiz',getOAuthToken:cb=>cb(token),volume:.8});
+ player.addListener('ready',({device_id})=>{deviceId=device_id;$('setup').classList.add('hidden');$('game').classList.remove('hidden');startQuiz();});
+ player.addListener('initialization_error',e=>$('setupStatus').textContent='Player error: '+e.message);
+ player.addListener('authentication_error',e=>$('setupStatus').textContent='Spotify sign-in expired. Refresh and reconnect.');
+ player.addListener('account_error',e=>$('setupStatus').textContent='Spotify Premium is required for browser playback.');
+ player.addListener('playback_error',e=>$('gameStatus').textContent='Playback error: '+e.message);
+ await player.connect();
+}
+async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',...(opts.headers||{})}});if(r.status===401)throw Error('Spotify sign-in expired. Refresh and reconnect.');const d=r.status===204?null:await r.json();if(!r.ok)throw Error(d?.error?.message||'Spotify request failed.');return d}
+async function searchSong(song){
+ const q=encodeURIComponent('track:'+song[0]+' artist:'+song[1]);
+ const d=await api('https://api.spotify.com/v1/search?type=track&limit=5&q='+q);
+ const tracks=d.tracks?.items||[];if(!tracks.length)throw Error('Could not find '+song[0]+' on Spotify.');
+ return tracks[0];
+}
+function shuffle(a){for(let i=a.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function startQuiz(){deck=shuffle([...songs]);index=0;score=0;showQuestion()}
+async function showQuestion(){
+ if(index>=20){finish();return}
+ answered=false;currentTrack=null;clearTimeout(clipTimer);
+ $('progress').textContent=`Question ${index+1} of 20`;$('score').textContent='Score: '+score;$('bar').style.width=(index/20*100)+'%';
+ const askArtist=Math.random()<.5;const target=deck[index];$('kind').textContent=askArtist?'NAME THE ARTIST':'NAME THE SONG';
+ $('prompt').textContent=askArtist?'Who performs this song?':'What is the song title?';
+ $('answers').innerHTML='';$('gameStatus').textContent='Finding the track on Spotify…';$('next').disabled=true;$('play').disabled=true;
+ try{
+  currentTrack=await searchSong(target);
+  const choices=shuffle([target,...shuffle(songs.filter(s=>s!==target)).slice(0,4)]);
+  choices.forEach(s=>{const label=askArtist?s[1]:s[0];const btn=document.createElement('button');btn.className='answer';btn.textContent=label;btn.onclick=()=>choose(btn,label,askArtist,target);$('answers').appendChild(btn)});
+  $('gameStatus').textContent='Track ready. Tap Play 5-second clip, then choose your answer.';$('play').disabled=false;
+ }catch(e){$('gameStatus').textContent=e.message+' You can skip to the next question.';$('next').disabled=false}
+}
+async function playClip(){
+ if(!currentTrack)return;
+ $('play').disabled=true;$('gameStatus').textContent='Starting Spotify playback…';
+ try{
+  await player.activateElement();
+  await api('https://api.spotify.com/v1/me/player',{method:'PUT',body:JSON.stringify({device_ids:[deviceId],play:true})}).catch(()=>{});
+  await api('https://api.spotify.com/v1/me/player/play?device_id='+deviceId,{method:'PUT',body:JSON.stringify({uris:[currentTrack.uri],position_ms:0})});
+  $('gameStatus').textContent='🎵 Listening…';
+  clearTimeout(clipTimer);clipTimer=setTimeout(async()=>{try{await player.pause()}catch(e){}$('gameStatus').textContent='Clip finished. Choose your answer.';$('play').disabled=false},5000);
+ }catch(e){$('gameStatus').textContent=e.message+' If Spotify is already playing on another device, try again.';$('play').disabled=false}
+}
+function choose(btn,label,askArtist,target){
+ if(answered)return;answered=true;clearTimeout(clipTimer);player?.pause().catch(()=>{});
+ const correct=askArtist?target[1]:target[0],ok=label===correct;
+ if(ok)score++;
+ [...$('answers').children].forEach(b=>{b.disabled=true;if(b.textContent===correct)b.classList.add('correct');else if(b===btn)b.classList.add('wrong')});
+ $('score').textContent='Score: '+score;
+ $('gameStatus').textContent=ok?'Correct! Well done.':`Not quite. The correct answer is ${correct}.`;
+ $('next').disabled=false;$('play').disabled=false;
+}
+function finish(){$('game').classList.add('hidden');$('finish').classList.remove('hidden');$('finalScore').textContent=`You scored ${score} out of 20`; $('finalMessage').textContent=score>=16?'Fantastic 1970s music knowledge!':score>=10?'A good effort — plenty of classics remembered!':'Time to revisit those 1970s classics!';}
+$('connect').onclick=()=>login().catch(e=>$('setupStatus').textContent=e.message);
+$('play').onclick=()=>playClip();
+$('next').onclick=()=>{index++;showQuestion()};
+$('quit').onclick=()=>{clearTimeout(clipTimer);player?.pause().catch(()=>{});finish()};
+$('again').onclick=()=>{$('finish').classList.add('hidden');$('game').classList.remove('hidden');startQuiz()};
+$('clientId').value=localStorage.getItem('quiz_client_id')||'';
+callback().catch(e=>$('setupStatus').textContent=e.message);
+</script>
+</body>
+</html>
